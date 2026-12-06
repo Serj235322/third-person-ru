@@ -19,7 +19,7 @@ namespace ThirdPerson
         private ReviewDecision lastDecision;
         private bool settingsValid;
         private readonly CheckBox quotes = new CheckBox(), plural = new CheckBox();
-        private readonly Button convert = new Button(), cancel = new Button(), paste = new Button(), copy = new Button(), save = new Button(), clear = new Button(), demo = new Button();
+        private readonly Button convert = new Button(), cancel = new Button(), paste = new Button(), openWord = new Button(), copy = new Button(), save = new Button(), clear = new Button(), demo = new Button();
         private readonly Label counts = new Label(), status = new Label(), guidance = new Label();
         private const string NormalGuidance = "Один рассказчик на весь фрагмент. Пол должен совпадать с исходником.\r\nПроверьте смысл и местоимения: используется конечный набор грамматических правил.";
         private readonly ProgressBar progress = new ProgressBar();
@@ -28,6 +28,7 @@ namespace ThirdPerson
         private readonly TabControl review = new TabControl();
         private readonly BackgroundWorker worker = new BackgroundWorker();
         private Conversion result;
+        private WordDocument wordDocument;
         private bool assigning, positionsValid, sourceValid, closing, processing;
         private Color textColor = Color.FromArgb(26, 38, 53);
         private readonly Stopwatch elapsed = new Stopwatch();
@@ -127,15 +128,16 @@ namespace ThirdPerson
             root.Controls.Add(options, 0, 1);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-            SetupButton(paste, "Вставить", 88, delegate { PasteText(); });
-            SetupButton(convert, "Преобразовать", 136, delegate { StartConversion(); });
+            SetupButton(paste, "Вставить", 72, delegate { PasteText(); });
+            SetupButton(openWord, "Открыть DOCX", 100, delegate { OpenWord(); });
+            SetupButton(convert, "Преобразовать", 120, delegate { StartConversion(); });
             convert.BackColor = Color.FromArgb(31, 86, 148); convert.ForeColor = Color.White; convert.FlatStyle = FlatStyle.Flat;
-            SetupButton(cancel, "Отменить", 92, delegate { worker.CancelAsync(); cancel.Enabled = false; status.Text = "Отмена…"; }); cancel.Enabled = false;
-            SetupButton(copy, "Копировать результат", 170, delegate { CopyOutput(); });
-            SetupButton(save, "Сохранить .txt", 120, delegate { SaveOutput(); });
-            SetupButton(clear, "Очистить", 88, delegate { ClearDocument(); });
-            SetupButton(demo, "Пример", 78, delegate { LoadDemo(); });
-            buttons.Controls.AddRange(new Control[] { paste, convert, cancel, copy, save, clear, demo }); root.Controls.Add(buttons, 0, 2);
+            SetupButton(cancel, "Отменить", 80, delegate { worker.CancelAsync(); cancel.Enabled = false; status.Text = "Отмена…"; }); cancel.Enabled = false;
+            SetupButton(copy, "Копировать результат", 155, delegate { CopyOutput(); });
+            SetupButton(save, "Сохранить", 92, delegate { SaveOutput(); });
+            SetupButton(clear, "Очистить", 74, delegate { ClearDocument(); });
+            SetupButton(demo, "Пример", 65, delegate { LoadDemo(); });
+            buttons.Controls.AddRange(new Control[] { paste, openWord, convert, cancel, copy, save, clear, demo }); root.Controls.Add(buttons, 0, 2);
 
             guidance.Dock = DockStyle.Fill; guidance.Padding = new Padding(9, 7, 5, 3); SetGuidance(null);
             root.Controls.Add(guidance, 0, 3);
@@ -189,6 +191,30 @@ namespace ThirdPerson
                 input.Text = value;
             } catch (ExternalException) { status.Text = "Буфер обмена занят. Повторите вставку."; }
         }
+        private void OpenWord()
+        {
+            using (OpenFileDialog dialog = new OpenFileDialog { Filter = "Документ Word (*.docx)|*.docx", CheckFileExists = true })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (!DiscardAllowed()) return;
+                try {
+                    WordDocument opened = WordDocument.Open(dialog.FileName);
+                    if (opened.Text.Length > Engine.MaximumCharacters) {
+                        MessageBox.Show(this, "Лимит исходника — 5 000 000 символов. Разделите документ на части.", "Большой документ");
+                        return;
+                    }
+                    assigning = true; input.Text = opened.Text; output.Clear(); assigning = false;
+                    wordDocument = opened; result = null; positionsValid = sourceValid = settingsValid = false;
+                    changes.VirtualListSize = issues.VirtualListSize = 0; lastDecision = null; LoadVariants();
+                    changesTab.Text = "Замены"; issuesTab.Text = "Проверить"; progress.Value = 0;
+                    SetGuidance(null); status.Text = "DOCX открыт. Нажмите «Преобразовать»."; UpdateCounts();
+                } catch (IOException ex) { MessageBox.Show(this, ex.Message, "Не удалось открыть документ Word"); }
+                catch (UnauthorizedAccessException ex) { MessageBox.Show(this, ex.Message, "Не удалось открыть документ Word"); }
+                catch (InvalidDataException ex) { MessageBox.Show(this, ex.Message, "Не удалось открыть документ Word"); }
+                catch (System.Xml.XmlException ex) { MessageBox.Show(this, ex.Message, "Не удалось открыть документ Word"); }
+                catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, "Не удалось открыть документ Word"); }
+            }
+        }
         private bool DiscardAllowed()
         {
             return (input.TextLength == 0 && output.TextLength == 0) || MessageBox.Show(this, "Очистить исходник и результат? Несохранённые правки будут потеряны.", "Очистка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
@@ -197,7 +223,7 @@ namespace ThirdPerson
         {
             if (!DiscardAllowed()) return;
             assigning = true; input.Clear(); output.Clear(); assigning = false;
-            result = null; positionsValid = false; sourceValid = false; changes.VirtualListSize = issues.VirtualListSize = 0;
+            result = null; wordDocument = null; positionsValid = false; sourceValid = false; changes.VirtualListSize = issues.VirtualListSize = 0;
             lastDecision = null; LoadVariants();
             SetGuidance(null);
             changesTab.Text = "Замены"; issuesTab.Text = "Проверить"; progress.Value = 0;
@@ -207,7 +233,7 @@ namespace ThirdPerson
         {
             if (!DiscardAllowed()) return;
             assigning = true; output.Clear(); input.Text = gender.SelectedIndex == 1 ? FemaleDemoText : DemoText; assigning = false;
-            result = null; positionsValid = false; changes.VirtualListSize = issues.VirtualListSize = 0;
+            result = null; wordDocument = null; positionsValid = false; changes.VirtualListSize = issues.VirtualListSize = 0;
             lastDecision = null; LoadVariants();
             changesTab.Text = "Замены"; issuesTab.Text = "Проверить";
             SetGuidance(null);
@@ -216,16 +242,23 @@ namespace ThirdPerson
         private void SetBusy(bool value)
         {
             processing = value; input.ReadOnly = value; output.ReadOnly = value;
-            paste.Enabled = convert.Enabled = clear.Enabled = demo.Enabled = gender.Enabled = quotes.Enabled = plural.Enabled = !value;
+            paste.Enabled = openWord.Enabled = convert.Enabled = clear.Enabled = demo.Enabled = gender.Enabled = quotes.Enabled = plural.Enabled = !value;
             changes.Enabled = issues.Enabled = !value; cancel.Enabled = value; UpdateCounts(); UpdateReviewActions();
         }
         private sealed class Job { public string Text; public Options Options; }
+        private static string NormalizeLineEndings(string text)
+        {
+            return text.Replace("\r\n", "\n").Replace("\r", "\n");
+        }
         private void StartConversion()
         {
             if (worker.IsBusy) return;
             if (input.TextLength == 0) { status.Text = "Вставьте исходный текст."; input.Focus(); return; }
             if (output.TextLength > 0 && MessageBox.Show(this, "Заменить текущий результат новым преобразованием? Ручные правки будут потеряны.", "Повторная обработка", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-            Job job = new Job { Text = input.Text, Options = new Options { Female = gender.SelectedIndex == 1, ProtectQuotes = quotes.Checked, ConvertPlural = plural.Checked } };
+            // RichTextBox may normalize CRLF to LF. Keep DOCX offsets aligned with its XML.
+            string source = wordDocument != null && NormalizeLineEndings(input.Text) == NormalizeLineEndings(wordDocument.Text)
+                ? wordDocument.Text : input.Text;
+            Job job = new Job { Text = source, Options = new Options { Female = gender.SelectedIndex == 1, ProtectQuotes = quotes.Checked, ConvertPlural = plural.Checked } };
             SetBusy(true); progress.Value = 0; elapsed.Restart(); status.Text = "Обработка…";
             worker.RunWorkerAsync(job);
         }
@@ -359,11 +392,53 @@ namespace ThirdPerson
         }
         private void SaveOutput()
         {
-            using (SaveFileDialog dialog = new SaveFileDialog { Filter = "Текст UTF-8 (*.txt)|*.txt", FileName = "Третье лицо.txt", DefaultExt = "txt", AddExtension = true })
+            using (SaveFileDialog dialog = new SaveFileDialog {
+                Filter = "Текст UTF-8 (*.txt)|*.txt|Документ Word (*.docx)|*.docx",
+                FileName = wordDocument == null ? "Третье лицо.txt" : Path.GetFileNameWithoutExtension(wordDocument.FilePath) + " - Третье лицо.docx",
+                FilterIndex = wordDocument == null ? 1 : 2,
+                DefaultExt = wordDocument == null ? "txt" : "docx",
+                AddExtension = true
+            })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                try { File.WriteAllText(dialog.FileName, output.Text, new UTF8Encoding(true)); status.Text = "Результат сохранён в выбранный файл."; }
-                catch (Exception ex) { if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw; MessageBox.Show(this, ex.Message, "Не удалось сохранить файл"); }
+                try {
+                    if (string.Equals(Path.GetExtension(dialog.FileName), ".docx", StringComparison.OrdinalIgnoreCase)) {
+                        if (wordDocument == null || result == null || !sourceValid || !settingsValid || !positionsValid || NormalizeLineEndings(input.Text) != NormalizeLineEndings(wordDocument.Text) || NormalizeLineEndings(output.Text) != NormalizeLineEndings(result.Text)) {
+                            MessageBox.Show(this, "Для сохранения DOCX откройте исходный документ, выполните преобразование и не редактируйте результат вручную. Ручные решения во вкладке «Проверить» сохраняются.", "Нельзя сохранить DOCX");
+                            return;
+                        }
+                        int choice = ChooseWordSaveMode();
+                        if (choice < 0) return;
+                        string reviewPath = Path.Combine(Path.GetDirectoryName(dialog.FileName), Path.GetFileNameWithoutExtension(dialog.FileName) + " - Проверка.docx");
+                        if (choice == 0 || choice == 2) wordDocument.Save(dialog.FileName, wordDocument.Text, result);
+                        if (choice == 1 || choice == 2) wordDocument.Save(choice == 1 ? dialog.FileName : reviewPath, wordDocument.Text, result, true);
+                        status.Text = choice == 2 ? "Сохранены результат и копия с исправлениями Word." : "DOCX сохранён.";
+                    } else {
+                        File.WriteAllText(dialog.FileName, output.Text, new UTF8Encoding(true));
+                        status.Text = "Результат сохранён в выбранный файл.";
+                    }
+                }
+                catch (IOException ex) { MessageBox.Show(this, ex.Message, "Не удалось сохранить файл"); }
+                catch (UnauthorizedAccessException ex) { MessageBox.Show(this, ex.Message, "Не удалось сохранить файл"); }
+                catch (InvalidDataException ex) { MessageBox.Show(this, ex.Message, "Не удалось сохранить файл"); }
+                catch (InvalidOperationException ex) { MessageBox.Show(this, ex.Message, "Не удалось сохранить файл"); }
+                catch (System.Xml.XmlException ex) { MessageBox.Show(this, ex.Message, "Не удалось сохранить файл"); }
+                catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, "Не удалось сохранить файл"); }
+            }
+        }
+        private int ChooseWordSaveMode()
+        {
+            using (Form form = new Form { Text = "Сохранить DOCX", Width = 390, Height = 190, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false })
+            {
+                Label label = new Label { Text = "Какой вариант сохранить?", Left = 18, Top = 18, Width = 340 };
+                ComboBox modes = new ComboBox { Left = 18, Top = 48, Width = 340, DropDownStyle = ComboBoxStyle.DropDownList };
+                modes.Items.AddRange(new object[] { "Только готовый документ", "Только документ с исправлениями Word", "Оба варианта" });
+                modes.SelectedIndex = 2;
+                Button ok = new Button { Text = "Сохранить", Left = 178, Top = 94, Width = 86, DialogResult = DialogResult.OK };
+                Button cancelButton = new Button { Text = "Отмена", Left = 272, Top = 94, Width = 86, DialogResult = DialogResult.Cancel };
+                form.Controls.AddRange(new Control[] { label, modes, ok, cancelButton });
+                form.AcceptButton = ok; form.CancelButton = cancelButton;
+                return form.ShowDialog(this) == DialogResult.OK ? modes.SelectedIndex : -1;
             }
         }
         private void ClosingRequested(object sender, FormClosingEventArgs e)
@@ -463,6 +538,8 @@ namespace ThirdPerson
             Size normalSize = Size; Size = MinimumSize; Application.DoEvents();
             Control actionPanel = applyVariant.Parent;
             if (applyVariant.Right > actionPanel.ClientSize.Width || undoDecision.Right > actionPanel.ClientSize.Width || applyVariant.Bottom > actionPanel.ClientSize.Height || issues.Bottom > actionPanel.Top) throw new Exception("UI review controls clipped/overlapping at minimum window size");
+            foreach (Control button in paste.Parent.Controls)
+                if (button.Right > paste.Parent.ClientSize.Width || button.Bottom > paste.Parent.ClientSize.Height) throw new Exception("Toolbar buttons clipped at minimum window size");
             Size = normalSize;
             log.AppendLine("PASS: review controls fit the minimum window size without overlapping the list.");
             log.AppendLine("Clipboard and external files were not touched. Testing host is not a 2 GB target PC.");

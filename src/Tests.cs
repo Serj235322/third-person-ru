@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
+using System.Xml;
 
 namespace ThirdPerson
 {
@@ -109,6 +111,7 @@ namespace ThirdPerson
                 Example("Иду. Несколько варю. Я Иду встретил. Я лечу.", "Иду. Несколько варю. Он Иду встретил. Он лечу.", male, "no broad unlock of names or competing verb meanings");
                 Example("Петров сказал: «Мой телефон остался дома. Я плачу за аренду. Я мою руки».", "Петров сказал: «Мой телефон остался дома. Я плачу за аренду. Я мою руки».", male, "context rules never touch protected quotes");
                 ReviewTests(male, female);
+                WordDocumentTests(male);
                 Example("Я экстраполирую результаты и приобщаю документы.", "Он экстраполирует результаты и приобщает документы.", male, "extended dictionary verbs");
                 Conversion unknown = Engine.Convert("Я квазибезлексемирую результаты.", male, null, null);
                 Check(unknown.Text == "Он квазибезлексемирую результаты." && unknown.IssueCount == 1, "unknown verb flagged no invented stem");
@@ -205,6 +208,86 @@ namespace ThirdPerson
                 Check(r.Text.Substring(m.OutputStart, m.OutputLength) == m.After, "review output change span");
             }
             foreach (Mark m in r.Issues) Check(r.Text.Substring(m.OutputStart, m.OutputLength) == m.Before, "review output issue span");
+        }
+        private static void WordDocumentTests(Options options)
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "ThirdPersonWordTest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string originalPath = Path.Combine(directory, "input.docx");
+                string outputPath = Path.Combine(directory, "output.docx");
+                string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Я жи</w:t></w:r><w:r><w:t>ву.</w:t></w:r></w:p><w:p><w:r><w:t>Я работаю.</w:t></w:r></w:p><w:sectPr/></w:body></w:document>";
+                using (FileStream file = new FileStream(originalPath, FileMode.CreateNew, FileAccess.Write))
+                using (ZipArchive package = new ZipArchive(file, ZipArchiveMode.Create))
+                using (Stream part = package.CreateEntry("word/document.xml").Open())
+                {
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(xml);
+                    part.Write(bytes, 0, bytes.Length);
+                }
+
+                WordDocument document = WordDocument.Open(originalPath);
+                string source = "Я живу.\r\nЯ работаю.";
+                Check(document.Text == source, "DOCX paragraphs and split text runs extracted in order");
+                Conversion result = Engine.Convert(source, options, null, null);
+                Check(result.Text == "Он живёт.\r\nОн работает.", "DOCX conversion source text");
+                document.Save(outputPath, source, result);
+                document.Save(outputPath, source, result);
+                string reviewPath = Path.Combine(directory, "review.docx");
+                document.Save(reviewPath, source, result, true);
+                using (FileStream reviewFile = new FileStream(reviewPath, FileMode.Open, FileAccess.Read))
+                using (ZipArchive reviewPackage = new ZipArchive(reviewFile, ZipArchiveMode.Read))
+                using (Stream reviewPart = reviewPackage.GetEntry("word/document.xml").Open())
+                {
+                    XmlDocument reviewXml = new XmlDocument();
+                    reviewXml.Load(reviewPart);
+                    XmlNamespaceManager reviewNs = new XmlNamespaceManager(reviewXml.NameTable);
+                    reviewNs.AddNamespace("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main");
+                    Check(reviewXml.SelectNodes("//w:del", reviewNs).Count > 0, "tracked DOCX deletions");
+                    Check(reviewXml.SelectNodes("//w:ins", reviewNs).Count > 0, "tracked DOCX insertions");
+                    Check(reviewXml.SelectSingleNode("//w:jc[@w:val='center']", reviewNs) != null, "tracked DOCX layout preserved");
+                }
+                WordDocument saved = WordDocument.Open(outputPath);
+                Check(saved.Text == result.Text, "DOCX replacements saved to original document structure");
+
+                using (FileStream file = new FileStream(outputPath, FileMode.Open, FileAccess.Read))
+                using (ZipArchive package = new ZipArchive(file, ZipArchiveMode.Read))
+                using (Stream part = package.GetEntry("word/document.xml").Open())
+                {
+                    XmlDocument savedXml = new XmlDocument();
+                    savedXml.Load(part);
+                    XmlNamespaceManager namespaces = new XmlNamespaceManager(savedXml.NameTable);
+                    namespaces.AddNamespace("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main");
+                    Check(savedXml.SelectSingleNode("//w:jc[@w:val='center']", namespaces) != null, "DOCX paragraph layout preserved");
+                    Check(savedXml.SelectSingleNode("//w:b", namespaces) != null, "DOCX character formatting preserved");
+                    Check(savedXml.SelectSingleNode("//w:p[1]/w:r[2]/w:t", namespaces).InnerText == "вёт.", "DOCX formatting retained across text runs");
+                }
+                Check(WordDocument.Open(originalPath).Text == source, "DOCX source remains unchanged when saving to another file");
+                string complexPath = Path.Combine(directory, "complex.docx");
+                string complexXml = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>Я живу.</w:t><w:tab/><w:t>Я работаю.</w:t></w:r></w:p></w:body></w:document>";
+                using (FileStream file = new FileStream(complexPath, FileMode.CreateNew, FileAccess.Write))
+                using (ZipArchive package = new ZipArchive(file, ZipArchiveMode.Create))
+                using (Stream part = package.CreateEntry("word/document.xml").Open())
+                {
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(complexXml);
+                    part.Write(bytes, 0, bytes.Length);
+                }
+                WordDocument complex = WordDocument.Open(complexPath);
+                Conversion complexResult = Engine.Convert(complex.Text, options, null, null);
+                string complexReviewPath = Path.Combine(directory, "complex-review.docx");
+                complex.Save(complexReviewPath, complex.Text, complexResult, true);
+                using (FileStream file = new FileStream(complexReviewPath, FileMode.Open, FileAccess.Read))
+                using (ZipArchive package = new ZipArchive(file, ZipArchiveMode.Read))
+                using (Stream part = package.GetEntry("word/document.xml").Open())
+                {
+                    XmlDocument reviewXml = new XmlDocument(); reviewXml.Load(part);
+                    XmlNamespaceManager ns = new XmlNamespaceManager(reviewXml.NameTable);
+                    ns.AddNamespace("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main");
+                    Check(reviewXml.SelectNodes("//w:ins", ns).Count > 0, "tracked changes in complex run");
+                    Check(reviewXml.SelectNodes("//w:tab", ns).Count == 1, "tracked changes preserve tab");
+                }
+            }
+            finally { Directory.Delete(directory, true); }
         }
     }
 }
